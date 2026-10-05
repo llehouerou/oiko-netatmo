@@ -96,21 +96,27 @@ func TestPollFeedsPort(t *testing.T) {
 	}; !slices.Equal(names, want) {
 		t.Errorf("devices = %q, want %q", names, want)
 	}
+	// Each reading is dated at its module's time_utc, when it measured it.
 	for _, c := range []struct {
 		addr, fn, capability string
 		want                 any
+		at                   int64
 	}{
-		{"70:ee:50:00:00:01", "co2", "co2", 518.0},
-		{"70:ee:50:00:00:01", "pressure", "pressure", 1021.7},
-		{"02:00:00:00:00:05", "temperature", "temperature", 23.7},
-		{"02:00:00:00:00:05", "", "battery", 32.0},
+		{"70:ee:50:00:00:01", "co2", "co2", 518.0, 1790877590},
+		{"70:ee:50:00:00:01", "pressure", "pressure", 1021.7, 1790877590},
+		{"02:00:00:00:00:05", "temperature", "temperature", 23.7, 1790877579},
+		{"02:00:00:00:00:05", "", "battery", 32.0, 1790877579},
 	} {
-		if got, _ := h.Value(c.addr, c.fn, c.capability); got != c.want {
-			t.Errorf("%s/%s/%s = %v, want %v", c.addr, c.fn, c.capability, got, c.want)
+		got, _ := h.Value(c.addr, c.fn, c.capability)
+		if got.Data != c.want {
+			t.Errorf("%s/%s/%s = %v, want %v", c.addr, c.fn, c.capability, got.Data, c.want)
+		}
+		if !got.At.Equal(time.Unix(c.at, 0)) {
+			t.Errorf("%s/%s/%s measured at %v, want the module's time_utc %v", c.addr, c.fn, c.capability, got.At, time.Unix(c.at, 0))
 		}
 	}
 	if v, ok := h.Value("03:00:00:00:00:03", "", "battery"); ok {
-		t.Errorf("unreachable module's battery = %v, want unknown: stale", v)
+		t.Errorf("unreachable module's battery = %v, want unknown: stale", v.Data)
 	}
 	for addr, want := range map[string]bridge.Availability{"03:00:00:00:00:02": bridge.Online, "05:00:00:00:00:04": bridge.Offline} {
 		if got := h.Availability(addr); got != want {
