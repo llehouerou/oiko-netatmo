@@ -1,0 +1,11 @@
+{
+  "types": {
+    "netatmo": {
+      "description": "Netatmo weather stations through Netatmo's cloud, polled every 5 minutes: temperature, humidity, CO₂, noise, pressure and rain of each module, its battery, and whether it is reachable.",
+      "config": {
+        "clientId": "0123456789abcdef01234567",
+        "clientSecretFile": "/path/to/netatmo-client-secret"
+      }
+    }
+  }
+}
