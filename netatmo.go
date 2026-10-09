@@ -29,13 +29,15 @@ import (
 
 func init() { bridge.Register(bridge.Module{Type: "netatmo", New: open}) }
 
-// Config is a netatmo Bridge's section of Oiko's configuration: the app
-// created on dev.netatmo.com. Its secret is read from a file, so that it
-// stays out of it.
-type Config struct {
+// config is the type's section of "bridges": the app created on
+// dev.netatmo.com. Its secret is read from the file clientSecretFile names, so
+// that it stays out of the configuration.
+type config struct {
 	ClientID         string `json:"clientId"`
 	ClientSecretFile string `json:"clientSecretFile"`
 }
+
+const api = "https://api.netatmo.com"
 
 // pollEvery is half the stations' upload interval to Netatmo, 10 minutes:
 // 12 requests an hour, far under the API's limit.
@@ -52,27 +54,16 @@ func backoff(last time.Duration) time.Duration {
 	return min(2*last, pollEvery)
 }
 
-const api = "https://api.netatmo.com"
+// tokenFormat is the format of token.json, the OAuth token kept in the
+// Bridge's data directory (Oiko's ADR 0019).
+var tokenFormat store.Format // format 1; add a migration to change it
 
-// Bridge is Oiko's Netatmo account.
-type Bridge struct {
-	api    string // overridden by tests
-	client *http.Client
-	log    *slog.Logger
-	// Only Run's goroutine touches these.
-	port      bridge.Port
-	described []bridge.Device
-	measured  map[string]int64 // time_utc last reported, by module
-}
-
-// tokenFormat is the format of token.json (Oiko's ADR 0019).
-var tokenFormat store.Format
-
-// open reads the secret and the token kept in the data directory, which Oiko
-// rewrites on every refresh: Netatmo invalidates the previous refresh token.
+// open reads the secret and the token kept in the data directory, which the
+// Bridge rewrites on every refresh: Netatmo invalidates the previous refresh
+// token.
 func open(env bridge.Env) (bridge.Bridge, error) {
-	var c Config
-	if err := env.Decode(&c); err != nil {
+	var c config
+	if err := env.Decode(&c); err != nil { // refuses unknown keys: Oiko won't start
 		return nil, fmt.Errorf("netatmo: %w", err)
 	}
 	if c.ClientID == "" {
@@ -84,22 +75,33 @@ func open(env bridge.Env) (bridge.Bridge, error) {
 	}
 	tokenPath := filepath.Join(env.DataDir, "token.json")
 	var tok oauth2.Token
-	if err := store.Load(tokenPath, tokenFormat, &tok); err != nil {
+	if err := store.Load(tokenPath, tokenFormat, &tok); err != nil { // migrates an older format
 		return nil, fmt.Errorf("netatmo: %w", err)
 	}
 	if tok.RefreshToken == "" {
 		return nil, fmt.Errorf(`netatmo: no token: write {"refresh_token": "…"} from the app's token generator (scope read_station) to %s`, tokenPath)
 	}
-	return newBridge(api, c.ClientID, strings.TrimSpace(string(secret)), &tok, tokenPath, env.Log), nil
+	client := &http.Client{Timeout: 30 * time.Second}
+	conf := &oauth2.Config{ClientID: c.ClientID, ClientSecret: strings.TrimSpace(string(secret)),
+		Endpoint: oauth2.Endpoint{TokenURL: api + "/oauth2/token", AuthStyle: oauth2.AuthStyleInParams}}
+	refresh := context.WithValue(context.Background(), oauth2.HTTPClient, client) // refreshes go through client too
+	return &Bridge{
+		client:   client,
+		token:    &saver{conf.TokenSource(refresh, &tok), tokenPath, tok.RefreshToken},
+		log:      env.Log,
+		measured: map[string]int64{},
+	}, nil
 }
 
-func newBridge(base, id, secret string, tok *oauth2.Token, tokenPath string, log *slog.Logger) *Bridge {
-	conf := &oauth2.Config{ClientID: id, ClientSecret: secret,
-		Endpoint: oauth2.Endpoint{TokenURL: base + "/oauth2/token", AuthStyle: oauth2.AuthStyleInParams}}
-	src := &saver{conf.TokenSource(context.Background(), tok), tokenPath, tok.RefreshToken}
-	client := oauth2.NewClient(context.Background(), src)
-	client.Timeout = 30 * time.Second
-	return &Bridge{api: base, client: client, log: log, measured: map[string]int64{}}
+// Bridge is Oiko's Netatmo account, polled every pollEvery.
+type Bridge struct {
+	client *http.Client // to Netatmo: the API's requests and the token's refreshes
+	token  oauth2.TokenSource
+	log    *slog.Logger
+	// Only Run's goroutine touches these.
+	port      bridge.Port
+	described []bridge.Device
+	measured  map[string]int64 // time_utc last reported, by module
 }
 
 // saver writes each new token to path, before it is used.
@@ -121,9 +123,10 @@ func (s *saver) Token() (*oauth2.Token, error) {
 	return t, nil
 }
 
-// Run polls the stations and feeds Oiko through p until ctx is cancelled.
-func (b *Bridge) Run(ctx context.Context, p bridge.Port) {
-	b.port = p
+// Run polls the stations until ctx ends. The Bridge is online while Netatmo
+// answers, and the first poll it answers is the Replay.
+func (b *Bridge) Run(ctx context.Context, port bridge.Port) {
+	b.port = port
 	var retry time.Duration // the last wait after a failure; 0 after a success
 	for {
 		stations, err := b.fetch(ctx)
@@ -135,10 +138,11 @@ func (b *Bridge) Run(ctx context.Context, p bridge.Port) {
 			retry = backoff(retry)
 			wait = retry
 			b.log.Warn("poll failed", "err", err, "retry", wait)
-			p.SetOnline(false)
+			port.SetOnline(false) // the Devices' Availability is unknown until Netatmo answers
 		default:
 			retry = 0
 			b.update(stations)
+			port.Replayed() // later calls change nothing
 		}
 		select {
 		case <-ctx.Done():
@@ -149,7 +153,7 @@ func (b *Bridge) Run(ctx context.Context, p bridge.Port) {
 }
 
 // Send refuses: no Netatmo Capability is settable, so Oiko lets none through.
-func (b *Bridge) Send(ctx context.Context, address, function string, values map[string]any, transition time.Duration) error {
+func (b *Bridge) Send(ctx context.Context, address, function string, values map[string]any, _ time.Duration) error {
 	return errors.New("netatmo: read-only")
 }
 
@@ -168,10 +172,15 @@ type module struct {
 }
 
 func (b *Bridge) fetch(ctx context.Context) ([]module, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.api+"/api/getstationsdata", nil)
+	tok, err := b.token.Token()
 	if err != nil {
 		return nil, err
 	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, api+"/api/getstationsdata", nil)
+	if err != nil {
+		return nil, err
+	}
+	tok.SetAuthHeader(req)
 	resp, err := b.client.Do(req)
 	if err != nil {
 		return nil, err
@@ -195,8 +204,7 @@ func (b *Bridge) fetch(ctx context.Context) ([]module, error) {
 	return r.Body.Devices, nil
 }
 
-// update reports what one getstationsdata response says; the first one is
-// the Replay.
+// update reports what one getstationsdata response says.
 func (b *Bridge) update(stations []module) {
 	var modules []module
 	for _, s := range stations {
@@ -211,9 +219,13 @@ func (b *Bridge) update(stations []module) {
 		b.port.SyncDevices(described)
 		b.described = described
 	}
-	b.port.SetOnline(true)
+	b.port.SetOnline(true) // Netatmo answers: each module's Availability says which reach it
 	for _, m := range modules {
-		b.port.SetAvailability(m.ID, map[bool]bridge.Availability{true: bridge.Online, false: bridge.Offline}[m.Reachable])
+		if !m.Reachable {
+			b.port.SetAvailability(m.ID, bridge.Offline) // it reports nothing until it is back
+			continue
+		}
+		b.port.SetAvailability(m.ID, bridge.Online)
 		at, _ := m.Dashboard["time_utc"].(float64)
 		if int64(at) <= b.measured[m.ID] {
 			continue // not measured since the last poll
@@ -230,9 +242,8 @@ func (b *Bridge) update(stations []module) {
 		if m.Battery != nil {
 			readings = append(readings, bridge.Reading{Capability: "battery", Data: *m.Battery})
 		}
-		b.port.Report(m.ID, readings, time.Unix(int64(at), 0))
+		b.port.Report(m.ID, readings, time.Unix(int64(at), 0)) // as of when the module measured them
 	}
-	b.port.Replayed()
 }
 
 type measure struct {

@@ -1,10 +1,15 @@
 # oiko-netatmo
 
 Netatmo weather stations for [Oiko](https://github.com/llehouerou/oiko): the `netatmo` type
-of Bridge, added to an Oiko build like any other (Oiko's ADR 0017). It polls Netatmo's
-cloud API (`getstationsdata`) every 5 minutes (Oiko's ADR 0012): the stations upload their
-measures to Netatmo every 10 minutes and have no local API, so while the internet or
-Netatmo is down the Bridge is offline.
+of Bridge, added to an Oiko build like any other. It polls Netatmo's cloud API
+(`getstationsdata`) every 5 minutes
+([ADR 0012](https://github.com/llehouerou/oiko/blob/main/docs/adr/0012-netatmo-weather-through-its-cloud-api.md)):
+the stations upload their measures to Netatmo every 10 minutes and have no local API, so while
+the internet or Netatmo is down the Bridge is offline.
+
+It is one of the two reference types that Oiko's guide,
+[Write a type of Bridge](https://github.com/llehouerou/oiko/blob/main/docs/write-a-bridge.md),
+links: a cloud API polled, with an OAuth token kept with `bridge/store`.
 
 What it follows, for each module of each station, the main one included:
 
@@ -34,14 +39,16 @@ Oiko logs in as an app of your own, created once on Netatmo's developer site:
    {"refresh_token": "…"}
    ```
 
-Netatmo invalidates a refresh token once it has issued the next, so Oiko rewrites
+Netatmo invalidates a refresh token once it has issued the next, so the Bridge rewrites
 `token.json` on every refresh, before using the new one. A token file therefore belongs to
 one Oiko instance: a second instance gets its own from the token generator. If the file is
 lost or the token revoked, generate a new one the same way.
 
 ## Configure
 
-The Bridge's section of Oiko's configuration, under `bridges`:
+The Bridge's section of Oiko's
+[configuration](https://github.com/llehouerou/oiko/blob/main/docs/configure.md#bridges),
+under `bridges`:
 
 ```json
 {"bridges": {"netatmo": {
@@ -51,8 +58,8 @@ The Bridge's section of Oiko's configuration, under `bridges`:
 ```
 
 - `clientId`: the app's client ID, required.
-- `clientSecretFile`: a file holding the app's client secret, so that it stays out of the
-  configuration.
+- `clientSecretFile`: a file holding the app's client secret, required, so that the secret
+  stays out of the configuration.
 
 Any other key stops Oiko from starting.
 
@@ -61,7 +68,7 @@ Any other key stops Oiko from starting.
 Build an Oiko with this type (Go 1.27 needed):
 
 ```sh
-go run github.com/llehouerou/oiko/cmd/oiko-build@v0.5.0 -with github.com/llehouerou/oiko-netatmo@v0.1.0 -o oiko
+go run github.com/llehouerou/oiko/cmd/oiko-build@latest -with github.com/llehouerou/oiko-netatmo@latest -o oiko
 ./oiko -version   # lists the netatmo type, with its module and version
 ```
 
@@ -71,7 +78,7 @@ On NixOS, override Oiko's package with this module's version, and pass the secre
 
 ```nix
 services.oiko.package = oiko.packages.${system}.default.override {
-  bridges."github.com/llehouerou/oiko-netatmo" = "v0.1.0";
+  bridges."github.com/llehouerou/oiko-netatmo" = "<version>"; # its latest tag
   vendorHash = "sha256-…"; # the first nix build prints it
 };
 services.oiko.credentials = {
@@ -83,19 +90,31 @@ services.oiko.settings.bridges.netatmo = {
 };
 ```
 
-See Oiko's README for building and deploying it.
+Its entry in the [catalogue](https://llehouerou.github.io/oiko-catalogue/#netatmo) gives both,
+with the latest versions. Oiko's [Install](https://github.com/llehouerou/oiko/blob/main/docs/install.md)
+and [Configure](https://github.com/llehouerou/oiko/blob/main/docs/configure.md#add-a-type-of-bridge)
+pages say more of building and deploying it.
 
 ## Versions
 
-Versions follow Oiko's (its ADR 0019): during v0, a patch release neither breaks nor adds
-anything, and a minor release may break the configuration, its notes listing what changed.
-`token.json` is kept in format 1 with Oiko's `bridge/store`, and migrated forward if its
-format ever changes. Each version's `go.mod` names the Oiko it needs.
+Versions follow Oiko's
+([ADR 0019](https://github.com/llehouerou/oiko/blob/main/docs/adr/0019-release-and-compatibility-policy.md)):
+during v0, a patch release neither breaks nor adds anything, and a minor release may break
+the configuration, its notes listing what changed. Each version's `go.mod` names the
+minimum Oiko it needs. `token.json` is kept in format 1 with Oiko's `bridge/store`, and
+migrated forward if its format ever changes.
 
 ## Develop
 
 ```sh
 direnv allow   # or `nix develop`: Go 1.27
 go test ./...
-go run github.com/llehouerou/oiko/cmd/oiko-build@v0.5.0 -with github.com/llehouerou/oiko-netatmo=. -o oiko
+go run github.com/llehouerou/oiko/cmd/oiko-build@latest -with github.com/llehouerou/oiko-netatmo=. -o oiko
 ```
+
+The tests run against a fake Netatmo in memory, with no network and no real clock.
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to contribute.
+
+## License
+
+[Apache-2.0](LICENSE).
