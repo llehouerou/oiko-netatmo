@@ -1,4 +1,4 @@
-github.com/llehouerou/oiko v0.10.1 h1:w1Lxx8uepNyWVZazFHFiObrNvQnUgh9DcCMPzlLyLMM=
-github.com/llehouerou/oiko v0.10.1/go.mod h1:Msq1UEqT1mHZx+q8AaajTAZF0D7HAQdPbWYYYu8rQOs=
+github.com/llehouerou/oiko v0.15.0 h1:PM6zVj7b6O24+x1s/BlWgYFV4uff95KcQMKXn3Ad5do=
+github.com/llehouerou/oiko v0.15.0/go.mod h1:Msq1UEqT1mHZx+q8AaajTAZF0D7HAQdPbWYYYu8rQOs=
 golang.org/x/oauth2 v0.37.0 h1:JUlcxA8oAtauLfiH8FX2/FkAWHAdi0QtGCGc+hofE98=
 golang.org/x/oauth2 v0.37.0/go.mod h1:IxwZNxUULJmpBFf9K/9NTMSIfZZuvuTy1gGxhigP/58=
